@@ -10,7 +10,7 @@
     const reduced = matchMedia('(prefers-reduced-motion: reduce)');
     const ascending = layers.map((_, i) => i);
     const sequence = [...ascending, ...ascending.slice(1, -1).reverse()];
-    let step = 0, visible = false, paused = false, motionOptIn = false, timer;
+    let step = 0, visible = false, paused = false, motionOptIn = false, hovering = false, timer;
     const paint = () => {
       const active = layers[sequence[step]];
       layers.forEach(layer => layer.classList.toggle('is-demo-active', layer === active));
@@ -24,7 +24,7 @@
       const allowed = !reduced.matches || motionOptIn;
       button.textContent = paused || !allowed ? 'Play animation' : 'Pause animation';
       button.setAttribute('aria-pressed', String(!paused && allowed));
-      if (visible && !paused && allowed && !document.hidden) {
+      if (visible && !paused && !hovering && allowed && !document.hidden) {
         timer = setInterval(() => { step = (step + 1) % sequence.length; paint(); }, 800);
       }
     };
@@ -37,60 +37,17 @@
     document.addEventListener('visibilitychange', sync);
     reduced.addEventListener('change', () => { motionOptIn = false; sync(); });
     new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; sync(); }, { threshold: .2 }).observe(svg);
+    // A mouse over a layer selects it and holds the cycle until the pointer leaves the stack.
+    layers.forEach((layer, index) => layer.addEventListener('pointerenter', event => {
+      if (event.pointerType !== 'mouse') return;
+      hovering = true; step = sequence.indexOf(index); paint(); sync();
+    }));
+    svg.addEventListener('pointerleave', () => { if (hovering) { hovering = false; sync(); } });
     paint(); sync();
   });
 })();
 
-/* Appearance and the small-screen menu. All content and links work without JavaScript. */
-(() => {
-  const root = document.documentElement;
-  const button = document.querySelector('.theme-toggle');
-  if (!button) return;
-  const label = button.querySelector('.theme-label');
-  const deviceTheme = window.matchMedia('(prefers-color-scheme: dark)');
-  const choices = ['system', 'dark', 'light'];
-  let preference = choices.includes(root.dataset.preference) ? root.dataset.preference : 'system';
-
-  function applyTheme() {
-    const theme = preference === 'system' ? (deviceTheme.matches ? 'dark' : 'light') : preference;
-    root.dataset.preference = preference;
-    root.dataset.theme = theme;
-    const next = choices[(choices.indexOf(preference) + 1) % choices.length];
-    const currentName = preference === 'system' ? `automatic (${theme})` : preference;
-    label.textContent = preference === 'system' ? 'Auto' : preference === 'dark' ? 'Dark' : 'Light';
-    button.setAttribute('aria-label', `Appearance: ${currentName}. Switch to ${next === 'system' ? 'automatic' : next}.`);
-    button.title = 'Appearance: Auto, Dark, Light';
-    const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.content = theme === 'dark' ? '#000000' : '#f1f2ed';
-    document.querySelectorAll('[data-layout-link]').forEach((link) => {
-      const url = new URL(location.href);
-      url.searchParams.set('layout', link.dataset.layoutLink);
-      url.searchParams.set('theme', preference);
-      url.hash = '';
-      link.href = url.href;
-    });
-  }
-
-  applyTheme();
-  button.hidden = false;
-  button.addEventListener('click', () => {
-    preference = choices[(choices.indexOf(preference) + 1) % choices.length];
-    try { localStorage.setItem('reed-hub-theme', preference); } catch {}
-    applyTheme();
-    // Keep an explicitly shared theme link in sync with the visible choice.
-    if (new URLSearchParams(location.search).has('theme')) {
-      try {
-        const url = new URL(location.href);
-        url.searchParams.set('theme', preference);
-        history.replaceState(null, '', url);
-      } catch {}
-    }
-  });
-  deviceTheme.addEventListener('change', () => {
-    if (preference === 'system') applyTheme();
-  });
-})();
-
+/* The small-screen menu. All content and links work without JavaScript. */
 (() => {
   const toggle = document.querySelector('.menu-toggle');
   const navigation = document.querySelector('#navigation');
@@ -158,77 +115,6 @@
   });
 
   smallScreen.addEventListener('change', () => setOpen(false));
-})();
-
-/* The alternative gallery uses native scrolling; it never advances automatically. */
-(() => {
-  const root = document.documentElement;
-  const layout = root.dataset.layout || 'chapters';
-  document.querySelectorAll('[data-layout-link]').forEach((link) => {
-    const url = new URL(location.href);
-    url.searchParams.set('layout', link.dataset.layoutLink);
-    url.searchParams.set('theme', root.dataset.preference || 'dark');
-    url.hash = '';
-    link.href = url.href;
-    if (link.dataset.layoutLink === layout) link.setAttribute('aria-current', 'true');
-  });
-  if (layout !== 'gallery') return;
-  const track = document.querySelector('.projects-track');
-  if (!track) return;
-  const cards = [...track.querySelectorAll('.project')];
-  const choices = [...document.querySelectorAll('[data-project-choice]')];
-  const controls = document.querySelector('.gallery-controls');
-  const previous = controls.querySelector('[data-gallery-prev]');
-  const next = controls.querySelector('[data-gallery-next]');
-  const position = controls.querySelector('.gallery-position');
-  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
-  let current = 0;
-  let queued = false;
-
-  function update() {
-    queued = false;
-    const left = track.getBoundingClientRect().left;
-    let distance = Infinity;
-    cards.forEach((card, index) => {
-      const delta = Math.abs(card.getBoundingClientRect().left - left);
-      if (delta < distance) { distance = delta; current = index; }
-    });
-    choices.forEach((choice, index) => {
-      if (index === current) choice.setAttribute('aria-current', 'true');
-      else choice.removeAttribute('aria-current');
-    });
-    previous.disabled = current === 0;
-    next.disabled = current === cards.length - 1;
-    position.textContent = `${current + 1} / ${cards.length}`;
-  }
-  function select(index) {
-    const chosen = Math.max(0, Math.min(cards.length - 1, index));
-    const left = cards[chosen].getBoundingClientRect().left - track.getBoundingClientRect().left + track.scrollLeft;
-    track.scrollTo({ left, behavior: reducedMotion.matches ? 'auto' : 'smooth' });
-  }
-  choices.forEach((choice) => choice.addEventListener('click', (event) => {
-    // Preserve modified-click and open-in-new-tab behavior.
-    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    select(Number(choice.dataset.projectChoice));
-  }));
-  previous.addEventListener('click', () => select(current - 1));
-  next.addEventListener('click', () => select(current + 1));
-  track.addEventListener('scroll', () => {
-    if (!queued) { queued = true; requestAnimationFrame(update); }
-  }, { passive: true });
-  // Do not intercept keys from the filter's range input or any other controls.
-  track.tabIndex = 0;
-  track.setAttribute('role', 'region');
-  track.setAttribute('aria-roledescription', 'carousel');
-  track.addEventListener('keydown', (event) => {
-    if (event.target !== track) return;
-    if (event.key === 'ArrowRight') { event.preventDefault(); select(current + 1); }
-    if (event.key === 'ArrowLeft') { event.preventDefault(); select(current - 1); }
-  });
-  window.addEventListener('resize', update);
-  controls.hidden = false;
-  update();
 })();
 
 /* Signal Lab demonstration. DSP code from reedos/ee-labs, MIT.
@@ -607,6 +493,7 @@ function paths(mode, cutoff) {
     byId('ee-cutoff-line').setAttribute('d', 'M' + p.cutoffX + ' 590V822');
     byId('ee-cutoff-dot').setAttribute('cx', p.cutoffX);
     byId('ee-cutoff-dot').setAttribute('cy', p.cutoffY);
+    byId('ee-cutoff-grip').setAttribute('transform', `translate(${p.cutoffX} ${p.cutoffY})`);
     const heading = (mode === 'lowpass' ? 'Low-pass' : 'High-pass') + ' a square';
     byId('ee-plot-heading').textContent = heading;
     byId('ee-plot-title').textContent = 'Signal Lab: ' + heading.toLowerCase();
@@ -653,6 +540,37 @@ function paths(mode, cutoff) {
     else wanted = !wanted;
     syncMotion();
   });
+  // Dragging across the lower plot sets the cutoff through the slider, so the two always agree.
+  // A touch only takes over once it moves sideways; an up-and-down swipe still scrolls the page.
+  const plot = root.querySelector('.ee-demo-stage svg');
+  const locate = event => {
+    const point = plot.createSVGPoint();
+    point.x = event.clientX; point.y = event.clientY;
+    return point.matrixTransform(plot.getScreenCTM().inverse());
+  };
+  const setCutoff = (x, force) => {
+    const next = Math.round(Math.max(100, Math.min(2200, (x - 96) / 1032 * 4000)) / 10) * 10;
+    if (!force && next === Number(slider.value)) return;
+    slider.value = next;
+    slider.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  let drag = null;
+  plot.addEventListener('pointerdown', event => {
+    if (event.button !== 0) return;
+    const at = locate(event);
+    if (at.y < 566 || at.y > 836) return;
+    drag = { id: event.pointerId, x: event.clientX, live: event.pointerType !== 'touch' };
+    if (drag.live) { plot.setPointerCapture(drag.id); setCutoff(at.x, true); }
+  });
+  plot.addEventListener('pointermove', event => {
+    if (!drag || event.pointerId !== drag.id) return;
+    if (!drag.live) {
+      if (Math.abs(event.clientX - drag.x) < 6) return;
+      drag.live = true; plot.setPointerCapture(drag.id);
+    }
+    setCutoff(locate(event).x, false);
+  });
+  for (const type of ['pointerup', 'pointercancel']) plot.addEventListener(type, event => { if (drag && event.pointerId === drag.id) drag = null; });
   document.addEventListener('visibilitychange', syncMotion);
   if ('IntersectionObserver' in window) {
     new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; syncMotion(); }, { threshold: .2 }).observe(root);
@@ -663,7 +581,8 @@ function paths(mode, cutoff) {
   root.querySelector('.ee-demo-controls').hidden = false;
 })();
 
-/* Analytic Smith-chart sweep. Synthetic load values, never measured telemetry. */
+/* Analytic Smith-chart sweep. Synthetic load values, never measured telemetry. The marker can also be
+ * placed by hand: the load is then whatever impedance that point of the chart stands for. */
 (() => {
   const svg = document.querySelector('.rf-preview');
   const button = document.querySelector('.rf-motion-toggle');
@@ -671,9 +590,11 @@ function paths(mode, cutoff) {
   const get = name => svg.querySelector(`[data-rf-${name}]`);
   const marker = get('marker'), vector = get('vector'), ring = get('ring');
   const load = get('load'), vswr = get('vswr'), loss = get('loss');
+  const disk = get('disk'), handle = get('handle'), halo = get('halo'), mode = get('mode');
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  const EDGE = .995;   // a hand-placed load stops just inside the rim, where the impedance is still finite
   let visible = false, paused = false, motionOptIn = false, frame;
-  let elapsed = 0, previous;
+  let elapsed = 0, previous, placed = null;
   function reflection(resistance, reactance) {
     const denominator = (resistance + 50) ** 2 + reactance ** 2;
     const real = (resistance ** 2 + reactance ** 2 - 50 ** 2) / denominator;
@@ -686,17 +607,30 @@ function paths(mode, cutoff) {
     const reactance = 80 * Math.sin(2 * phase);
     return { resistance, reactance, ...reflection(resistance, reactance) };
   }
-  function draw(phase) {
-    const value = sample(phase);
+  // The inverse of reflection(): the impedance a reflection coefficient stands for, on 50 ohms.
+  function impedance(real, imaginary) {
+    const denominator = (1 - real) ** 2 + imaginary ** 2;
+    const resistance = Math.max(0, 50 * (1 - real ** 2 - imaginary ** 2) / denominator);
+    const reactance = 100 * imaginary / denominator;
+    const magnitude = Math.hypot(real, imaginary);
+    return { resistance, reactance, real, imaginary, magnitude, vswr: (1 + magnitude) / (1 - magnitude), loss: magnitude === 0 ? Infinity : -20 * Math.log10(magnitude) };
+  }
+  const ohms = value => value >= 9999.5 ? `${(value / 1000).toFixed(1)}k` : value >= 999.95 ? value.toFixed(0) : value.toFixed(1);
+  function paint(value) {
     const x = 500 + 398 * value.real, y = 500 - 398 * value.imaginary;
-    marker.setAttribute('cx', x); marker.setAttribute('cy', y);
+    for (const dot of [marker, handle, halo]) { if (dot) { dot.setAttribute('cx', x); dot.setAttribute('cy', y); } }
     vector.setAttribute('d', `M500 500L${x} ${y}`);
     ring.setAttribute('r', 398 * value.magnitude);
     const displayedX = Math.round(value.reactance * 10) / 10;
-    load.textContent = `${value.resistance.toFixed(1)} ${displayedX < 0 ? '−' : '+'} j${Math.abs(displayedX).toFixed(1)} Ω`;
+    load.textContent = `${ohms(value.resistance)} ${displayedX < 0 ? '−' : '+'} j${ohms(Math.abs(displayedX))} Ω`;
     vswr.textContent = value.vswr.toFixed(3);
-    loss.textContent = `${value.loss.toFixed(3)} dB`;
+    loss.textContent = `${Number.isFinite(value.loss) ? value.loss.toFixed(3) : '∞'} dB`;
+    if (handle) {
+      handle.setAttribute('aria-valuenow', value.magnitude.toFixed(3));
+      handle.setAttribute('aria-valuetext', `Load ${load.textContent}, VSWR ${vswr.textContent}`);
+    }
   }
+  const draw = phase => paint(sample(phase));
   const trace = Array.from({ length: 361 }, (_, i) => {
     const value = sample(i / 360 * 2 * Math.PI);
     return `${i ? 'L' : 'M'}${500 + 398 * value.real} ${500 - 398 * value.imaginary}`;
@@ -720,12 +654,57 @@ function paths(mode, cutoff) {
   button.addEventListener('click', () => {
     if (reduced.matches && !motionOptIn) { motionOptIn = true; paused = false; }
     else paused = !paused;
+    if (!paused && placed) { placed = null; if (mode) mode.textContent = 'Calculated sweep'; }
     sync();
   });
   document.addEventListener('visibilitychange', sync);
   reduced.addEventListener('change', () => { motionOptIn = false; sync(); });
   new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; sync(); }, { threshold: .2 }).observe(svg);
   sync();
+
+  if (!disk || !handle) return;
+  function place(real, imaginary) {
+    const magnitude = Math.hypot(real, imaginary);
+    if (magnitude > EDGE) { real *= EDGE / magnitude; imaginary *= EDGE / magnitude; }
+    placed = { real, imaginary };
+    if (!paused) { paused = true; sync(); }
+    if (mode) mode.textContent = 'Your load';
+    paint(impedance(real, imaginary));
+  }
+  function placeAt(event) {
+    const point = svg.createSVGPoint();
+    point.x = event.clientX; point.y = event.clientY;
+    const local = point.matrixTransform(disk.getScreenCTM().inverse());
+    place((local.x - 500) / 398, (500 - local.y) / 398);
+  }
+  let dragging = null;
+  function begin(event) {
+    if (event.button !== 0) return;
+    dragging = event.pointerId;
+    event.currentTarget.setPointerCapture(dragging);
+    svg.classList.add('is-dragging');
+    placeAt(event);
+    event.preventDefault();
+  }
+  // The marker's own target takes any pointer. The rest of the chart takes a mouse press, or a tap.
+  handle.addEventListener('pointerdown', begin);
+  disk.addEventListener('pointerdown', event => { if (event.pointerType === 'mouse') begin(event); });
+  disk.addEventListener('click', placeAt);
+  for (const target of [handle, disk]) {
+    target.addEventListener('pointermove', event => { if (event.pointerId === dragging) placeAt(event); });
+    for (const type of ['pointerup', 'pointercancel']) target.addEventListener(type, event => {
+      if (event.pointerId !== dragging) return;
+      dragging = null; svg.classList.remove('is-dragging');
+    });
+  }
+  handle.addEventListener('keydown', event => {
+    const move = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[event.key];
+    if (!move) return;
+    event.preventDefault();
+    const from = placed || { real: (Number(marker.getAttribute('cx')) - 500) / 398, imaginary: (500 - Number(marker.getAttribute('cy'))) / 398 };
+    const step = event.shiftKey ? .1 : .02;
+    place(from.real + move[0] * step, from.imaginary + move[1] * step);
+  });
 })();
 
 /* Low-cost visual tours. Only images move; text and links remain still. */
@@ -794,6 +773,7 @@ function paths(mode, cutoff) {
 /* Sun/moon action toggle, retaining automatic preference until selected. */
 (() => {
   const button = document.querySelector('#appearance');
+  if (!button) return;
   const root = document.documentElement;
   const device = matchMedia('(prefers-color-scheme: dark)');
   let preference = root.dataset.preference || 'dark';
@@ -803,14 +783,15 @@ function paths(mode, cutoff) {
     const action = root.dataset.theme === 'dark' ? 'Use light mode' : 'Use dark mode';
     button.setAttribute('aria-label', action);
     button.title = action;
-    document.querySelector('meta[name="theme-color"]').content = root.dataset.theme === 'dark' ? '#000000' : '#f1f2ed';
+    document.querySelector('meta[name="theme-color"]').content = root.dataset.theme === 'dark' ? '#0a0f16' : '#f3f5f8';
   };
   button.addEventListener('click', () => {
     preference = root.dataset.theme === 'dark' ? 'light' : 'dark';
     try { localStorage.setItem('reed-hub-theme', preference); } catch {}
     const url = new URL(location.href);
     if (url.searchParams.has('theme')) { url.searchParams.set('theme', preference); history.replaceState(null, '', url); }
-    apply();
+    if (document.startViewTransition && !matchMedia('(prefers-reduced-motion: reduce)').matches) document.startViewTransition(apply);
+    else apply();
   });
   device.addEventListener('change', apply);
   apply();
@@ -818,7 +799,7 @@ function paths(mode, cutoff) {
 
 /* Captured project previews: independent controls, no motion until visible, and an explicit reduced-motion opt-in. */
 document.querySelectorAll('.project-film').forEach(video => {
-  const button = video.closest('.project-visual').querySelector('.project-motion-toggle');
+  const button = video.closest('article').querySelector('.project-motion-toggle');
   if (!button) return;
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   let visible = false, paused = false, motionOptIn = false;
@@ -862,49 +843,48 @@ document.querySelectorAll('.project-film').forEach(video => {
   label();
 });
 
-/* The Intelligence Factory: a loop rendered frame by frame from the site's own 3D. Plays only while on screen. */
+/* The Intelligence Factory: a loop rendered in Unreal Engine from the factory's own scenes. Plays only while on screen. */
 (() => {
   const video = document.querySelector('.if-film');
   const button = document.querySelector('.if-motion-toggle');
   if (!video || !button) return;
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-  let visible = false, paused = false, motionOptIn = false;
-  // Level labels, synced to the video's own clock. The loop is rendered on the factory's real-campus preset for
-  // SpaceXAI Colossus 2 (mw=1460&accel=gb300&power=ac415&cooling=liquid&site=colossus2&stage=0), on the factory as overhauled in 10/2026; names, scale lines and legends are the
-  // factory's own for that preset (#steps, #legend). Each entry starts at a loop time in seconds; level 0 is a gap while
-  // the iris closes, so the next level is named in the black of the dive, before it is revealed. Levels 1-2 (the map and
-  // the campus) also name the campus.
-  const SITE = 'SpaceXAI Colossus 2';
-  const LEVELS = ['', 'Scale across', 'Grid & campus', 'Power room & data hall', 'The rack', 'GB300 compute tray', 'GPU package & tokens'];
+  const saver = !!(navigator.connection && navigator.connection.saveData);
+  let visible = false, paused = saver, motionOptIn = false;
+  // Level labels, synced to the video's own clock. The loop is rendered from the factory's Unreal Engine build on its
+  // Vera Rubin preset (100 MW, 415 V AC, warm-water cooling); names, scale lines and legends are the factory's own for
+  // that preset. Each entry is [loop time in seconds, level, layer]; tools/if_loop.py prints the list and the loop's
+  // length when it joins the shots. A level's label fades out and the next fades in across each dissolve.
+  const LEVELS = ['', 'Scale across', 'Grid & campus', 'Power room & data hall', 'The rack', 'Vera Rubin compute tray', 'GPU package & tokens'];
   const SCALES = {
-    '1 power': '345 kV · 2,000 km across',
-    '2 power': '345 kV · ≈2.8 km across',
-    '3 power': '415 V · 70 m across',
-    '4 power': '50 V · 2.3 m tall',
-    '5 power': '12 V · 44 cm wide, schematic',
-    '5 data': '800G · 44 cm wide, schematic',
-    '5 heat': 'cold plates · 44 cm wide, schematic',
-    '6 power': '0.8 V · 10 cm across',
-    '6 data': 'HBM · 10 cm across',
+    '1 power': '345–500 kV AC · 2,000 km across',
+    '2 power': '345 kV AC · 1.6 km across',
+    '3 power': '480 / 415 V AC · 70 m across',
+    '4 power': '≈50 V DC · 2.2 m tall',
+    '5 power': '12 V DC · 44 cm wide, schematic',
+    '5 data': 'Scale-out, optical · 44 cm wide, schematic',
+    '5 heat': 'Supply water · 44 cm wide, schematic',
+    '6 power': '≈0.8 V DC · 12 cm view',
+    '6 data': 'HBM · 12 cm view',
   };
   const TIMELINE = [
-    [0, 6, 'power'], [0.2, 6, 'data'], [3.0, 5, 'power'], [4.0, 5, 'data'], [5.2, 5, 'heat'], [6.2, 2, 'power'],
-    [9.0, 1, 'power'], [10.17, 0], [10.25, 2, 'power'], [11.11, 0], [11.18, 3, 'power'], [12.07, 0], [12.15, 4, 'power'],
-    [13.03, 0], [13.11, 5, 'power'], [13.97, 0], [14.05, 6, 'power'],
+    [0, 1, 'power'], [3.07, 2, 'power'], [6.8, 3, 'power'], [9.73, 4, 'power'],
+    [12.47, 5, 'power'], [14.33, 5, 'data'], [16.33, 5, 'heat'],
+    [18.2, 6, 'power'], [21.4, 6, 'data'],
   ];
-  // what the moving lines and colors are: the factory's own legend for that level and layer (its #legend)
+  // what the moving lines and colors are: the factory's own legend for that level and layer
   const LEGENDS = {
     '1 power': [["#b69cff", "345–500 kV grid"]],
     '2 power': [["#b69cff", "345 kV"], ["#ffb14e", "34.5 kV"]],
     '3 power': [["#ffb14e", "34.5 kV"], ["#ff7f50", "480 / 415 V"], ["#3f8cff", "Supply water"], ["#ff5a6e", "Return water"]],
     '4 power': [["#ff7f50", "415 V AC"], ["#47cfff", "≈50 V DC"], ["#3f8cff", "Supply"], ["#ff5a6e", "Return"]],
     '5 power': [["#47cfff", "≈50 V"], ["#5ce1c6", "12 V"], ["#e9fbff", "≈0.8 V"], ["#3f8cff", "Supply"], ["#ff5a6e", "Return"]],
-    '5 data': [["#ff5fd2", "NVLink"], ["#ffa3e4", "NVLink-C2C"], ["#a6f35a", "To the NIC and optics"]],
+    '5 data': [["#ff5fd2", "NVLink"], ["#ffa3e4", "NVLink-C2C"], ["#ffb870", "PCIe"], ["#a6f35a", "To the NIC and optics"]],
     '5 heat': [["#ffc34a", "Heat into the plates"], ["#3f8cff", "Supply"], ["#ff5a6e", "Return"], ["#ff8a4a", "Fan air"]],
     '6 power': [["#e9fbff", "≈0.8 V, rising"]],
     '6 data': [["#b08cff", "HBM"], ["#7fe3ff", "Die to die"], ["#ff5fd2", "NVLink out"]],
   };
-  const LOOP = 14.8, FADE_IN = .15, FADE_OUT = .1;
+  const LOOP = 23.4, FADE_IN = .15, FADE_OUT = .1;
   const tag = video.parentElement.querySelector('.if-level');
   const kicker = tag && tag.querySelector('[data-if-kicker]');
   const name = tag && tag.querySelector('[data-if-name]');
@@ -930,12 +910,6 @@ document.querySelectorAll('.project-film').forEach(video => {
       if (key !== shown) {
         shown = key;
         kicker.textContent = `Level ${level} / 6`;
-        if (level <= 2) {
-          const where = document.createElement('span');
-          where.className = 'if-site';
-          where.textContent = SITE;
-          kicker.append(' · ', where);
-        }
         name.textContent = LEVELS[level];
         scale.textContent = SCALES[key] || '';
         if (layers) {
@@ -958,7 +932,8 @@ document.querySelectorAll('.project-film').forEach(video => {
     : () => requestAnimationFrame(() => { try { paintLevel(video.currentTime); } finally { tick(); } });
   function tick() { if (video.paused) { ticking = false; return; } frameTick(); }
   video.addEventListener('playing', () => { if (!ticking) { ticking = true; frameTick(); } });
-  ['seeked', 'pause', 'loadeddata'].forEach(type => video.addEventListener(type, () => paintLevel(video.currentTime)));
+  // until the film first plays the card shows its poster, and the label written in the page is the poster's
+  ['seeked', 'pause'].forEach(type => video.addEventListener(type, () => { if (video.played.length) paintLevel(video.currentTime); }));
   function label() {
     const playing = !paused && (!reduced.matches || motionOptIn);
     button.textContent = playing ? 'Pause video' : 'Play video';
@@ -985,9 +960,12 @@ document.querySelectorAll('.project-film').forEach(video => {
   document.addEventListener('visibilitychange', sync);
   reduced.addEventListener('change', () => { motionOptIn = false; sync(); });
   if (!('IntersectionObserver' in window)) { visible = true; sync(); return; }
-  // start fetching a screen ahead, play only while at least a fifth of it shows
+  // start fetching a screen ahead, unless it will wait for the Play button (reduced motion, data saver);
+  // play only while at least a fifth of it shows
   new IntersectionObserver(([entry], observer) => {
-    if (entry.isIntersecting) { video.preload = 'auto'; observer.disconnect(); }
+    if (!entry.isIntersecting) return;
+    if (!paused && (!reduced.matches || motionOptIn)) video.preload = 'auto';
+    observer.disconnect();
   }, { rootMargin: '100% 100%' }).observe(video);
   new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; sync(); }, { threshold: .2 }).observe(video);
   label();
@@ -1006,3 +984,235 @@ document.querySelectorAll('.yt-facade').forEach((btn) => {
     wrap.appendChild(frame); btn.replaceWith(wrap); frame.focus();
   });
 });
+
+/* Hero: eight scenes of The Intelligence Factory rendered in Unreal Engine, one scale down per step of the scroll.
+ * Each scene is a still with a short looping clip over it: the camera drifts and the power moves. Scrolling pushes
+ * a scene in and dissolves it into the next. Tall screens get clips framed for a tall screen.
+ * A clip is fetched only when its scene is next, and only the scenes on screen play.
+ * With reduced motion the stills cross-fade and nothing moves until the visitor asks for it. */
+(() => {
+  const section = document.querySelector('[data-descent]');
+  const header = document.querySelector('.site-header');
+  if (!section || !header) return;
+  const pin = section.querySelector('.hero-pin');
+  const frames = [...section.querySelectorAll('.hero-frame')];
+  const clips = frames.map(frame => frame.querySelector('.hero-clip'));
+  const levels = [...section.querySelectorAll('.hero-levels li')];
+  const ticks = [...section.querySelectorAll('.hero-rail i')];
+  const title = section.querySelector('.hero-title');
+  const toggle = section.querySelector('.hero-motion-toggle');
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  const tall = matchMedia('(max-aspect-ratio: 9/10)');
+  const saver = !!(navigator.connection && navigator.connection.saveData);
+  const last = frames.length - 1;
+  const HOLD = .45;            // share of each step a scene rests before it gives way
+  const SPAN = last + .6;      // the last scene keeps a little scroll to itself
+  const clamp = value => Math.max(0, Math.min(1, value));
+  const smooth = (from, to, value) => { const t = clamp((value - from) / (to - from)); return t * t * (3 - 2 * t); };
+  let queued = false, shown = -1, where = 0, inView = true;
+  let paused = saver, motionOptIn = false;
+
+  const moving = () => !paused && (!reduced.matches || motionOptIn);
+  function label() {
+    if (!toggle) return;
+    toggle.textContent = moving() ? 'Pause motion' : 'Play motion';
+    toggle.setAttribute('aria-pressed', String(moving()));
+  }
+  // the clip that fits this screen: the tall framing, or the wide one at the size the screen can show
+  function source(clip) {
+    if (tall.matches) return clip.dataset.tall;
+    const shownWidth = Math.max(innerWidth, innerHeight * 16 / 9) * Math.min(devicePixelRatio || 1, 2);
+    return shownWidth > 1500 && clip.dataset.wideHd ? clip.dataset.wideHd : clip.dataset.wide;
+  }
+  function fetchClip(clip, again) {
+    if (clip.dataset.now && !again) return;
+    const want = source(clip);
+    if (clip.dataset.now === want) return;
+    clip.dataset.now = want;
+    clip.classList.remove('is-on');
+    clip.preload = 'auto';
+    clip.src = want;
+    clip.load();
+  }
+  function drive() {
+    const on = moving() && inView && !document.hidden;
+    clips.forEach((clip, k) => {
+      if (!clip) return;
+      const local = where - k;
+      const showing = local > HOLD - 1.1 && (local < 1 || k === last);   // on screen, or about to dissolve in
+      const next = local > -1.4 && local <= HOLD - 1.1;                   // the scene after the one on screen
+      if (on && (showing || next)) fetchClip(clip);
+      if (on && showing) {
+        if (clip.paused) clip.play().catch(error => {
+          if (error && error.name === 'AbortError') return;   // our own pause() got there first
+          paused = true; label();                              // autoplay refused (Low Power Mode): the stills stay
+        });
+      } else if (!clip.paused) clip.pause();
+    });
+  }
+  function render() {
+    queued = false;
+    const rect = section.getBoundingClientRect();
+    header.classList.toggle('on-hero', rect.bottom > header.offsetHeight + 1);
+    inView = rect.bottom > 0;
+    if (!inView) { drive(); return; }
+    const travel = section.offsetHeight - pin.offsetHeight;
+    const t = travel > 0 ? clamp(-rect.top / travel) * SPAN : 0;
+    where = t;
+    frames.forEach((frame, k) => {
+      const local = t - k;
+      const live = local > -1 && (local < 1 || k === last);
+      frame.style.visibility = live ? 'visible' : 'hidden';
+      if (!live) return;
+      const leaving = k === last ? 0 : clamp((local - HOLD) / (1 - HOLD));
+      const scale = reduced.matches ? 1
+        : 1 + .03 * clamp(1 + local / (1 - HOLD)) + .03 * clamp(local / HOLD) + 1.5 * leaving ** 3;
+      frame.style.transform = `scale(${scale.toFixed(4)})`;
+      frame.style.opacity = (1 - smooth(.15, .85, leaving)).toFixed(3);
+    });
+    const fade = 1 - smooth(.04, .5, t);
+    pin.style.setProperty('--title-o', fade.toFixed(3));
+    pin.style.setProperty('--title-y', reduced.matches ? '0px' : `${(-(1 - fade) * 48).toFixed(1)}px`);
+    title.style.visibility = fade < .02 ? 'hidden' : 'visible';
+    const active = Math.max(0, Math.min(last, Math.floor(t + 1 - HOLD - (1 - HOLD) / 2)));
+    if (active !== shown) {
+      shown = active;
+      levels.forEach((level, i) => level.classList.toggle('is-active', i === active));
+      ticks.forEach((tick, i) => tick.classList.toggle('is-on', i <= active));
+    }
+    drive();
+  }
+  const request = () => { if (!queued) { queued = true; requestAnimationFrame(render); } };
+  clips.forEach(clip => {
+    if (!clip) return;
+    clip.muted = true;
+    clip.addEventListener('playing', () => clip.classList.add('is-on'));
+    clip.addEventListener('error', () => clip.classList.remove('is-on'));
+  });
+  if (toggle && clips.some(Boolean)) {
+    toggle.hidden = false;
+    toggle.addEventListener('click', () => {
+      if (reduced.matches && !motionOptIn) { motionOptIn = true; paused = false; }
+      else paused = !paused;
+      label();
+      drive();
+    });
+  }
+  // a turned phone or a reshaped window: swap each fetched clip for the framing that now fits
+  tall.addEventListener('change', () => {
+    clips.forEach(clip => { if (clip && clip.dataset.now) fetchClip(clip, true); });
+    request();
+  });
+  addEventListener('scroll', request, { passive: true });
+  addEventListener('resize', request);
+  document.addEventListener('visibilitychange', drive);
+  reduced.addEventListener('change', () => { motionOptIn = false; label(); request(); });
+  label();
+  render();
+})();
+
+/* Sections ease in the first time they reach the screen. The class that hides them is added here,
+ * so nothing is ever hidden unless this script is running. */
+(() => {
+  const items = document.querySelectorAll('[data-reveal]');
+  if (!items.length || !('IntersectionObserver' in window)) return;
+  document.documentElement.classList.add('reveal-ready');
+  const observer = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      entry.target.classList.add('is-in');
+      observer.unobserve(entry.target);
+    }
+  }, { rootMargin: '0px 0px -6% 0px', threshold: .06 });
+  items.forEach(item => observer.observe(item));
+})();
+
+/* Wildlife strip: native sideways scrolling, plus arrows, arrow keys and mouse dragging. It never moves on its own. */
+(() => {
+  document.querySelectorAll('[data-strip]').forEach(strip => {
+    const track = strip.querySelector('.strip-track');
+    const shots = [...track.querySelectorAll('.shot')];
+    const status = strip.querySelector('[data-strip-status]');
+    const buttons = strip.querySelector('.strip-buttons');
+    const previous = strip.querySelector('[data-strip-prev]'), next = strip.querySelector('[data-strip-next]');
+    if (!shots.length || !status || !buttons) return;
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+    let current = 0, queued = false;
+    const reach = () => track.scrollWidth - track.clientWidth;
+    const leftFor = shot => Math.max(0, Math.min(reach(), shot.offsetLeft + shot.offsetWidth / 2 - track.clientWidth / 2));
+    function update() {
+      queued = false;
+      const middle = track.scrollLeft + track.clientWidth / 2;
+      let nearest = Infinity;
+      shots.forEach((shot, i) => {
+        const distance = Math.abs(shot.offsetLeft + shot.offsetWidth / 2 - middle);
+        if (distance < nearest) { nearest = distance; current = i; }
+      });
+      // at either end the first or last photograph cannot reach the middle of a wide screen
+      if (track.scrollLeft <= 2) current = 0;
+      else if (track.scrollLeft >= reach() - 2) current = shots.length - 1;
+      status.textContent = `${current + 1} / ${shots.length}`;
+      previous.disabled = track.scrollLeft <= 2;
+      next.disabled = track.scrollLeft >= reach() - 2;
+    }
+    function go(direction) {
+      for (let i = current + direction; i >= 0 && i < shots.length; i += direction) {
+        const left = leftFor(shots[i]);
+        if (Math.abs(left - track.scrollLeft) < 4) continue;   // already there: try the one after
+        track.scrollTo({ left, behavior: reduced.matches ? 'auto' : 'smooth' });
+        return;
+      }
+    }
+    previous.addEventListener('click', () => go(-1));
+    next.addEventListener('click', () => go(1));
+    track.addEventListener('keydown', event => {
+      if (event.key === 'ArrowRight') { event.preventDefault(); go(1); }
+      if (event.key === 'ArrowLeft') { event.preventDefault(); go(-1); }
+    });
+    track.addEventListener('scroll', () => { if (!queued) { queued = true; requestAnimationFrame(update); } }, { passive: true });
+    addEventListener('resize', update);
+
+    // Mouse dragging. Touch and trackpads already scroll the strip natively.
+    let drag = null, swallowClick = false;
+    track.addEventListener('dragstart', event => event.preventDefault());
+    track.addEventListener('pointerdown', event => {
+      if (event.pointerType !== 'mouse' || event.button !== 0) return;
+      drag = { id: event.pointerId, x: event.clientX, left: track.scrollLeft, moved: false };
+    });
+    track.addEventListener('pointermove', event => {
+      if (!drag || event.pointerId !== drag.id) return;
+      const dx = event.clientX - drag.x;
+      if (!drag.moved) {
+        if (Math.abs(dx) < 6) return;
+        drag.moved = true;
+        track.setPointerCapture(drag.id);
+        track.classList.add('is-dragging', 'is-free');
+      }
+      track.scrollLeft = drag.left - dx;
+    });
+    function release(event) {
+      if (!drag || event.pointerId !== drag.id) return;
+      const moved = drag.moved;
+      drag = null;
+      if (!moved) return;
+      swallowClick = true;
+      setTimeout(() => { swallowClick = false; }, 0);
+      track.classList.remove('is-dragging');
+      // glide to the nearest photograph, then hand back to scroll snapping
+      update();
+      let done = false;
+      const settle = () => { if (!done) { done = true; track.classList.remove('is-free'); } };
+      const left = leftFor(shots[current]);
+      if (reduced.matches || Math.abs(left - track.scrollLeft) < 2) { settle(); return; }
+      track.addEventListener('scrollend', settle, { once: true });
+      setTimeout(settle, 700);
+      track.scrollTo({ left, behavior: 'smooth' });
+    }
+    track.addEventListener('pointerup', release);
+    track.addEventListener('pointercancel', release);
+    track.addEventListener('click', event => { if (swallowClick) { event.preventDefault(); event.stopPropagation(); } }, true);
+
+    buttons.hidden = false;
+    update();
+  });
+})();
